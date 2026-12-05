@@ -16,7 +16,7 @@
     <form id="add-form">
       <label for="item-input">살 것</label>
       <input id="item-input" type="text" autocomplete="off">
-      <button type="submit">추가</button>
+      <button type="submit" id="add-button">추가</button>
     </form>
 
     <!-- 알림 문구 자리: 저장이나 불러오기에 실패하면 보여 준다. -->
@@ -25,7 +25,7 @@
     <!-- 목록 자리 -->
     <ul id="list"></ul>
 
-    <p id="empty">살 것이 없어요</p>
+    <p id="empty" hidden>살 것이 없어요</p>
   </main>
 
   <!-- 항목 한 줄의 모양: 체크박스, 이름, [삭제] -->
@@ -40,10 +40,153 @@
   </template>
 
   <script>
-    // 목록 불러오기·추가·체크·삭제는 2단계에서 만든다.
-    document.getElementById('add-form').addEventListener('submit', (event) => {
-      event.preventDefault(); // 페이지가 새로 열리지 않게 한다.
+    const API = 'api.php';
+    const NAME_MAX = 100;
+
+    const form = document.getElementById('add-form');
+    const input = document.getElementById('item-input');
+    const addButton = document.getElementById('add-button');
+    const message = document.getElementById('message');
+    const list = document.getElementById('list');
+    const empty = document.getElementById('empty');
+    const template = document.getElementById('item-template');
+
+    let latestLoad = 0;       // 늦게 도착한 예전 목록은 버린다.
+    let loadFailed = false;   // 지금 알림이 불러오기 실패인지
+    let adding = false;
+
+    function showMessage(text) {
+      loadFailed = false;
+      message.textContent = text;
+      message.hidden = false;
+    }
+
+    function clearMessage() {
+      loadFailed = false;
+      message.textContent = '';
+      message.hidden = true;
+    }
+
+    // fields가 있으면 POST, 없으면 GET
+    async function request(fields) {
+      const options = fields
+        ? { method: 'POST', body: new URLSearchParams(fields) }
+        : { cache: 'no-store' };
+      let response;
+      let data;
+      try {
+        response = await fetch(API, options);
+        data = await response.json();
+      } catch {
+        throw new Error('서버에 연결하지 못했어요.');
+      }
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || '서버에서 문제가 생겼어요.');
+      }
+      return data;
+    }
+
+    function render(items) {
+      const rows = items.map((item) => {
+        const row = template.content.firstElementChild.cloneNode(true);
+        const check = row.querySelector('.item-check');
+        const remove = row.querySelector('.item-delete');
+
+        row.querySelector('.item-name').textContent = item.name; // 글자 그대로 보여 준다.
+        check.checked = item.done;
+        row.classList.toggle('done', item.done);
+
+        check.addEventListener('change', () => checkItem(item.id, check, row));
+        remove.addEventListener('click', () => deleteItem(item.id, remove));
+        return row;
+      });
+      list.replaceChildren(...rows);
+      empty.hidden = items.length > 0;
+    }
+
+    // F1 목록 불러오기
+    async function load() {
+      const turn = ++latestLoad;
+      try {
+        const data = await request();
+        if (turn !== latestLoad) return;
+        render(data.items);
+        if (loadFailed) clearMessage();
+      } catch (error) {
+        if (turn !== latestLoad) return;
+        showMessage('목록을 불러오지 못했어요. ' + error.message);
+        loadFailed = true;
+      }
+    }
+
+    // F2 추가
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (adding) return;
+
+      const name = input.value.trim();
+      if (!name) return; // 빈 칸과 공백만 있는 입력은 저장하지 않는다.
+      if ([...name].length > NAME_MAX) {
+        showMessage(NAME_MAX + '자까지 적을 수 있어요.');
+        return;
+      }
+
+      adding = true;
+      addButton.disabled = true;
+      clearMessage();
+      try {
+        await request({ action: 'add', name });
+        // 저장하는 동안 새로 적은 글자는 지우지 않는다.
+        if (input.value.trim() === name) input.value = '';
+        await load();
+      } catch (error) {
+        showMessage('추가하지 못했어요. ' + error.message);
+      } finally {
+        adding = false;
+        addButton.disabled = false;
+        input.focus();
+      }
     });
+
+    // F3 체크·해제
+    async function checkItem(id, check, row) {
+      const done = check.checked;
+      check.disabled = true;
+      row.classList.toggle('done', done);
+      clearMessage();
+      try {
+        await request({ action: 'check', id, done: done ? '1' : '0' });
+        await load();
+      } catch (error) {
+        check.checked = !done;
+        row.classList.toggle('done', !done);
+        await load(); // 다른 기기에서 지운 항목일 수 있다.
+        showMessage('체크를 저장하지 못했어요. ' + error.message);
+      } finally {
+        check.disabled = false;
+      }
+    }
+
+    // F4 삭제
+    async function deleteItem(id, button) {
+      button.disabled = true;
+      clearMessage();
+      try {
+        await request({ action: 'delete', id });
+      } catch (error) {
+        button.disabled = false;
+        showMessage('삭제하지 못했어요. ' + error.message);
+        return;
+      }
+      await load();
+    }
+
+    // 화면으로 다시 돌아오면 목록을 새로 불러온다.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') load();
+    });
+
+    load();
   </script>
 </body>
 </html>
